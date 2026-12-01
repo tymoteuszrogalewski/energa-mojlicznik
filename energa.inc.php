@@ -78,7 +78,8 @@ function energa_login() {
 }
 
 // Pobiera jeden dzien (YYYY-MM-DD, czas polski). $mo: 'A+' pobor, 'A-' oddanie.
-// Zwraca [ts_utc => kwh] (ts = poczatek godziny) albo false gdy sesja/odpowiedz zla.
+// Zwraca [ts_utc => ['kwh' => ..., 'zone' => 1|2|3]] (ts = poczatek godziny)
+// albo false gdy sesja/odpowiedz zla.
 function energa_day($date, $mo = 'A+') {
     global $ENERGA_METER;
     $ms = (new DateTime($date, new DateTimeZone(ENERGA_TZ)))->getTimestamp() * 1000;
@@ -90,11 +91,15 @@ function energa_day($date, $mo = 'A+') {
 
     $rows = [];
     foreach ($data['response']['mainChart'] ?? [] as $frame) {
-        // taryfy wielostrefowe (G12, G12w...) — zuzycie godziny jest w jednej ze stref
+        // Taryfy wielostrefowe (G12, G12R, G12W...): zuzycie godziny jest tylko w jej strefie,
+        // pozostale strefy = null. Indeks strefy + 1 = numer strefy (1 = szczytowa / dzienna).
         $zones = array_filter($frame['zones'] ?? [], fn($z) => $z !== null);
         if (!$zones) continue;
         $ts = gmdate('Y-m-d H:i:s', intdiv((int)$frame['tm'], 1000));
-        $rows[$ts] = round(array_sum($zones), 5);
+        $rows[$ts] = [
+            'kwh'    => round(array_sum($zones), 5),
+            'zone'   => array_key_first($zones) + 1,
+        ];
     }
     return $rows;
 }
@@ -111,7 +116,12 @@ function energa_fetch($date) {
 
     $out = [];
     foreach (array_unique(array_merge(array_keys($imp), array_keys($exp))) as $ts) {
-        $out[$ts] = ['import' => $imp[$ts] ?? null, 'export' => $exp[$ts] ?? null];
+        $src = $imp[$ts] ?? $exp[$ts];
+        $out[$ts] = [
+            'import' => $imp[$ts]['kwh'] ?? null,
+            'export' => $exp[$ts]['kwh'] ?? null,
+            'zone'   => $src['zone'],
+        ];
     }
     ksort($out);
     return $out;
@@ -133,15 +143,17 @@ function energa_save($db, $rows) {
     foreach ($rows as $ts => $r) {
         $local = (new DateTime($ts, new DateTimeZone('UTC')))->setTimezone($tz)->format('Y-m-d H:i:s');
         if (!$db) {
-            echo "$ts;$local;" . ($r['import'] ?? '') . ';' . ($r['export'] ?? '') . "\n";
+            echo "$ts;$local;" . ($r['import'] ?? '') . ';' . ($r['export'] ?? '') . ';' . ($r['zone'] ?? '') . "\n";
             continue;
         }
-        $imp = $r['import'] === null ? 'NULL' : (float)$r['import'];
-        $exp = $r['export'] === null ? 'NULL' : (float)$r['export'];
-        $db->query("INSERT INTO energa_hourly (ts_utc, ts_local, kwh_import, kwh_export)
-                    VALUES ('$ts', '$local', $imp, $exp)
+        $imp  = $r['import'] === null ? 'NULL' : (float)$r['import'];
+        $exp  = $r['export'] === null ? 'NULL' : (float)$r['export'];
+        $zone = $r['zone'] === null ? 'NULL' : (int)$r['zone'];
+        $db->query("INSERT INTO energa_hourly (ts_utc, ts_local, kwh_import, kwh_export, zone)
+                    VALUES ('$ts', '$local', $imp, $exp, $zone)
                     ON DUPLICATE KEY UPDATE ts_local = VALUES(ts_local),
                         kwh_import = COALESCE(VALUES(kwh_import), kwh_import),
-                        kwh_export = COALESCE(VALUES(kwh_export), kwh_export)");
+                        kwh_export = COALESCE(VALUES(kwh_export), kwh_export),
+                        zone       = COALESCE(VALUES(zone), zone)");
     }
 }

@@ -73,10 +73,10 @@ Energa udostępnia dane mniej więcej od montażu licznika zdalnego odczytu — 
 5 * * * *  /sciezka/energa-mojlicznik/go.sh >/dev/null
 ```
 
-**Tryb CSV** — ustaw `DB_NAME` na `''` (kolumny: ts_utc; ts_local; kwh_import; kwh_export):
+**Tryb CSV** — ustaw `DB_NAME` na `''` (kolumny: ts_utc; ts_local; kwh_import; kwh_export; zone):
 
 ```
-2026-10-04 22:00:00;2026-10-05 00:00:00;0.765;
+2026-11-29 23:00:00;2026-11-30 00:00:00;5.448;;2
 ```
 
 ## Tabela
@@ -87,6 +87,7 @@ Energa udostępnia dane mniej więcej od montażu licznika zdalnego odczytu — 
 | `ts_local` | początek godziny, czas polski — `14:00` = zużycie 14:00–15:00 |
 | `kwh_import` | pobór z sieci (A+), kWh |
 | `kwh_export` | oddanie do sieci (A-), kWh — gdy `ENERGA_EXPORT = true` |
+| `zone` | strefa taryfy tej godziny wg Energa: `1` = szczytowa / dzienna, `2` = pozaszczytowa / nocna; przy G11 zawsze `1` |
 
 Kluczem jest czas UTC, bo przy zmianie czasu na zimowy godzina 02:00 występuje dwa razy (doba ma 25 godzin).
 
@@ -94,7 +95,23 @@ Kluczem jest czas UTC, bo przy zmianie czasu na zimowy godzina 02:00 występuje 
 -- zużycie dzienne
 SELECT DATE(ts_local) dzien, SUM(kwh_import) kwh
 FROM energa_hourly GROUP BY dzien ORDER BY dzien DESC;
+
+-- zużycie miesięczne w strefach (G12 / G12R / G12W)
+SELECT DATE_FORMAT(ts_local, '%Y-%m') mies, zone, ROUND(SUM(kwh_import), 2) kwh
+FROM energa_hourly GROUP BY mies, zone ORDER BY mies DESC, zone;
 ```
+
+### Taryfy wielostrefowe (G12, G12R, G12W)
+
+Przy taryfie dwustrefowej portal podaje zużycie każdej godziny tylko w jej strefie (pozostałe strefy są puste). Skrypt sumuje strefy w `kwh_import` — godziny nocne się nie gubią — i zapisuje numer strefy w `zone`. Strefa pochodzi prosto od Energa, więc odpowiada temu, jak operator naprawdę rozliczył daną godzinę (także w weekendy, święta i w dniu zmiany taryfy).
+
+**Aktualizacja ze starszej wersji** (tabela bez kolumny `zone`):
+
+```sql
+ALTER TABLE energa_hourly ADD COLUMN `zone` tinyint DEFAULT NULL AFTER kwh_export;
+```
+
+potem `./history.sh` od dnia zmiany taryfy, żeby uzupełnić strefy.
 
 ## Uwagi
 
